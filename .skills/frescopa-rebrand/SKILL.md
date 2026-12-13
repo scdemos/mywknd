@@ -2,7 +2,7 @@
 name: frescopa-rebrand
 description: "Use when rebranding a site built on the Frescopa demo base (scdemos, Document Authoring) into another brand using CONTENT ONLY, from a public source website: e.g. 'rebrand this Frescopa site to <brand> using <url>', 'turn the Frescopa base into a <brand> site', 'make this a <brand> site, no code changes'. Runs end to end: decisions up front, source crawl, mapping to the existing Frescopa blocks, import of every source page, header/footer/homepage/A-B variant/search rewrite, removal of all base-brand content (local, Document Authoring, preview), data-sheet and block-library rebrand, verification and publish. Not for code or design changes (brand-setup, building-blocks) and not for the scdemos/demo customer-demo flow (customer-demo)."
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # Rebrand the Frescopa base to a new brand (content only)
@@ -43,6 +43,10 @@ Paths below are relative to the workspace root. `content/` is a symlink (use `fi
    "$VAR"` is blocked — write a fresh output folder instead of clearing one.
 7. **Browser memory is shared:** one page at a time, close the browser when done; prefer
    `browser_evaluate` checks over screenshots.
+8. **Pictures in local files are `<picture><img src="…" alt="…"></picture>` only.** Never add
+   `<source srcset>` entries with local `/media-da/…` paths: the workspace's sync to Document
+   Authoring stores the `<img>` as a hosted image but leaves `<source>` paths untouched, so DA
+   Layout mode (and DA previews) show broken images. Imported pages (plain `<img>`) are fine.
 
 ## Step 0 — Write the rebrand kit (first action, every session)
 
@@ -55,6 +59,7 @@ with the Write tool (create folders as needed), then `chmod +x migration-work/re
 | `migration-work/rebrand-kit/bulk-job.sh` | bulk preview / publish / un-preview with polling |
 | `migration-work/rebrand-kit/brand-scan.sh` | leftover base-brand scan of local content |
 | `migration-work/rebrand-kit/compare-text.py` | text compare of a local page vs a DA/upload file |
+| `migration-work/rebrand-kit/da-audit.py` | DA reference audit: picture sources, stored images, `-json` links, link targets, sheet publish state; writes fixed copies |
 | `tools/importer/utils/brand-utils.js` | importer helpers (link/image/alt rules, block builders) |
 | `tools/importer/transformers/brand-cleanup.js` | keeps only parser output, drops source chrome |
 
@@ -186,7 +191,9 @@ check every image URL (`curl -I`, expect 200).
   (it renders as plain links because DA strips trailing slashes). Switch the layout on in
   `metadata.json` (step 9): `footer-layout: legal`.
 - **Homepage** `content/en/index.plain.html`: keep the block structure, fill from the source
-  homepage, remove sections with no source; normalize card descriptions (step 7).
+  homepage, remove sections with no source; normalize card descriptions (step 7). Images as
+  `<picture><img></picture>` only (rule 8) — this applies to every hand-edited page, the A/B
+  challenger, other market homepages, search and library samples.
 - **A/B challenger** `content/experiments/home-hero/challenger-1.plain.html`: copy of the new
   homepage with a different real hero (e.g. another carousel slide); button labels as the user
   wants (e.g. "Explore Other Adventures"). Keep the homepage's `experiment*` metadata rows.
@@ -266,11 +273,32 @@ browser; finish with `brand-scan.sh` on their files. Spot-check 5–10 facts the
      replace source image URLs with DA-hosted copies when they exist (match by file stem).
    - `curl -X POST -F "data=@up.html;type=text/html" https://admin.da.live/source/{org}/{site}/<p>.html`,
      then re-download and compare again.
-4. **Publish** (after approval): `bash migration-work/rebrand-kit/bulk-job.sh {org} {site} preview paths.json` then the same with `live`.
+4. **DA reference audit — after every upload or workspace sync, and before publishing:**
+
+   ```bash
+   python3 -I migration-work/rebrand-kit/da-audit.py {org} {site} content /tmp/rebrand/audit
+   ```
+
+   It reads every DA page/fragment (read-only) and reports: picture sources that are not
+   stored DA images (fixed copy: sources take the picture's stored `<img src>`), stored images
+   that don't exist, sheet links DA stored as `…-json` (fixed copy: `….json`), internal links
+   with no target, and every linked `.json` sheet's state in DA / preview / live. Then:
+   - Compare each file in `audit/fixed/` with its local page (`compare-text.py` → `SAME`) and
+     upload those copies — after approval.
+   - Publish linked sheets that are live 404 but exist in DA (typically `forms/newsletter.json`,
+     `forms/contact-us.json`, `<lang>/forms/newsletter.json`) — after approval.
+   - Report sheets missing everywhere (e.g. `/en/data/products.json` for the library catalog
+     sample) instead of inventing data.
+   - Also fix the local file so the next sync doesn't re-break DA (rule 8).
+   Notes: `content.da.live` answers 401 without credentials — check image existence through
+   `admin.da.live/source/…` (the script does). DA Layout mode runs the site's A/B test, so a
+   broken challenger can look like a broken homepage — audit `experiments/**` too. A workspace
+   sync can rewrite DA documents at any time; re-run the audit right before publishing.
+5. **Publish** (after approval): `bash migration-work/rebrand-kit/bulk-job.sh {org} {site} preview paths.json` then the same with `live`.
    Web paths: `/en/` for `en/index`, no `.html`; sheets keep `.json`.
    **After any `metadata.json` change, republish every page** — published pages keep their old
    metadata until republished (ask first if not already approved).
-5. Live check: `/`, `/en`, `/de` redirect; logo click lands on `/en/`; footer is the compact
+6. Live check: `/`, `/en`, `/de` redirect; logo click lands on `/en/`; footer is the compact
    layout; no `.peek`; card heights equal; article first image aligned with body images
    (same `left`/`width`); new pages have breadcrumbs "Home / Parent / Page".
 
@@ -391,6 +419,131 @@ if a==b: print('SAME')
 else:
     i=next((k for k in range(min(len(a),len(b))) if a[k]!=b[k]),min(len(a),len(b)))
     print('DIFF at',i,'| local:',a[max(0,i-30):i+60],'| DA:',b[max(0,i-30):i+60])
+```
+
+### `migration-work/rebrand-kit/da-audit.py`
+
+```python
+"""Audit every Document Authoring page/fragment for broken references and write fixed copies.
+
+Usage: python3 -I da-audit.py <org> <site> <content-dir> <out-dir>
+Checks (read-only; nothing is uploaded):
+  1. <picture> sources: every <source srcset> and <img src> must be a stored DA image
+     (https://content.da.live/...). Local workspace paths (/media-da/...) break in DA
+     Layout mode. Fixed copy: sources take the picture's own stored <img src>.
+  2. Stored images exist (checked through admin.da.live; content.da.live answers 401
+     without credentials, which says nothing about existence).
+  3. Sheet links: DA can store `/x/y.json` links as `/x/y-json`, which 404. Fixed copy:
+     `-json` -> `.json`.
+  4. Internal links resolve to a DA document; linked .json sheets exist on preview AND live.
+Fixed copies land in <out-dir>/fixed/<doc path>; compare each with the local page
+(compare-text.py) before uploading, and upload only with the user's explicit approval.
+"""
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+
+org, site, content_dir, out_dir = sys.argv[1:5]
+ROOT = f'/{org}/{site}'
+PREVIEW = f'https://main--{site}--{org}.aem.page'
+LIVE = f'https://main--{site}--{org}.aem.live'
+
+
+def curl(url, *args):
+    return subprocess.run(['curl', '-s', *args, url], capture_output=True, text=True, check=False).stdout
+
+
+def status(url):
+    return curl(url, '-o', '/dev/null', '-w', '%{http_code}')
+
+
+items = []
+
+
+def ls(path):
+    try:
+        listing = json.loads(curl(f'https://admin.da.live/list{path}'))
+    except ValueError:
+        return
+    for i in listing:
+        (items.append(i['path']) if i.get('ext') else ls(i['path']))
+
+
+ls(ROOT)
+docs = [p for p in items if p.endswith('.html')]
+web = set()
+for p in items:
+    w = p[len(ROOT):]
+    if w.endswith('.html'):
+        w = w[:-5]
+        if w.endswith('/index'):
+            web.update({w[:-5], w[:-6] or '/'})
+    web.add(w)
+
+try:  # redirect sources (e.g. /, /en) are valid link targets
+    web.update(r.get('source', '') for r in json.loads(curl(f'https://admin.da.live/source{ROOT}/redirects.json')).get('data', []))
+except ValueError:
+    pass
+
+report = {'pictures_fixed': {}, 'pictures_unfixable': {}, 'json_links_fixed': {},
+          'missing_images': [], 'missing_links': {}, 'sheets': {}}
+stored, sheets = set(), set()
+os.makedirs(os.path.join(out_dir, 'fixed'), exist_ok=True)
+
+for p in docs:
+    doc = p[len(ROOT) + 1:]
+    src = curl(f'https://admin.da.live/source{p}')
+    fixed = src
+
+    def fix_picture(m):
+        pic = m.group(0)
+        img = re.search(r'<img[^>]*src="(https://content\.da\.live[^"]+)"', pic)
+        if not img:
+            if re.search(r'src="(?!https://)', pic):
+                report['pictures_unfixable'].setdefault(doc, []).append(pic[:160])
+            return pic
+        new = re.sub(r'(<source[^>]*srcset=")(?!https://)[^"]+(")', lambda x: x.group(1) + img.group(1) + x.group(2), pic)
+        if new != pic:
+            report['pictures_fixed'][doc] = report['pictures_fixed'].get(doc, 0) + 1
+        return new
+
+    fixed = re.sub(r'<picture>.*?</picture>', fix_picture, fixed, flags=re.S)
+    fixed, n = re.subn(r'(href="/[^"#?]+?)-json(")', r'\1.json\2', fixed)
+    if n:
+        report['json_links_fixed'][doc] = n
+    stored.update(re.findall(r'(?:src|srcset)="(https://content\.da\.live[^"]+)"', fixed))
+    for h in re.findall(r'href="(/[^"]*)"', fixed):
+        path = html.unescape(h).split('#')[0].split('?')[0].rstrip('/') or '/'
+        if path.endswith('.json'):
+            sheets.add(path)
+        elif path not in web and not path.startswith('/demo-docs'):
+            report['missing_links'].setdefault(path, []).append(doc)
+    if fixed != src:
+        target = os.path.join(out_dir, 'fixed', doc)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        open(target, 'w').write(fixed)
+
+for u in sorted(stored):
+    if status('https://admin.da.live/source' + u[len('https://content.da.live'):]) != '200':
+        report['missing_images'].append(u)
+for s in sorted(sheets):
+    report['sheets'][s] = {'da': status(f'https://admin.da.live/source{ROOT}{s}'),
+                           'preview': status(PREVIEW + s), 'live': status(LIVE + s)}
+
+json.dump(report, open(os.path.join(out_dir, 'report.json'), 'w'), indent=1)
+print(f"{len(docs)} docs | pictures fixed in {len(report['pictures_fixed'])} docs "
+      f"({sum(report['pictures_fixed'].values())}) | unfixable pictures in {len(report['pictures_unfixable'])} docs | "
+      f"-json links fixed in {len(report['json_links_fixed'])} docs | missing stored images {len(report['missing_images'])} | "
+      f"missing link targets {len(report['missing_links'])}")
+for s, st in report['sheets'].items():
+    if st['live'] != '200':
+        print(f"  sheet {s}: da {st['da']} preview {st['preview']} live {st['live']}")
+for path, by in report['missing_links'].items():
+    print(f'  missing link target {path} <- {sorted(set(by))[:3]}')
+print(f'fixed copies: {out_dir}/fixed/   report: {out_dir}/report.json')
 ```
 
 ### `tools/importer/utils/brand-utils.js`
