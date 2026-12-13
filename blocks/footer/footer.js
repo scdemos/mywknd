@@ -2,7 +2,7 @@ import { getMetadata } from '../../scripts/aem.js';
 import { createTag } from '../../scripts/shared.js';
 import { loadFragment } from '../fragment/fragment.js';
 import {
-  authoredHref, buildMarketSwitcher, fetchChrome, icon, LOGO_MARK, readLabels,
+  authoredHref, buildMarketSwitcher, fetchChrome, icon, LOGO_MARK, readLabels, siteName,
 } from '../header/header.js';
 
 const SOCIAL = [
@@ -75,7 +75,7 @@ function decorateLegal(block, sections) {
   const brand = createTag(brandLink ? 'a' : 'p', { class: 'footer-legal-brand' });
   if (brandLink) brand.setAttribute('href', authoredHref(brandLink));
   brand.innerHTML = LOGO_MARK;
-  brand.append(createTag('span', {}, brandLink?.textContent.trim() || 'Frescopa'));
+  brand.append(createTag('span', {}, brandLink?.textContent.trim() || siteName()));
   row.append(brand);
   const rowList = rowSec?.querySelector('ul');
   if (rowList) {

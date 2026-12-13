@@ -28,13 +28,18 @@ function getAbsoluteUrl(value) {
   }
 }
 
+/** Brand for structured data: `site-name` / `site-description` metadata, else WKND. */
+const siteName = () => getMetadata('site-name') || 'WKND';
+const siteDescription = () => getMetadata('site-description')
+  || 'WKND is a collective of outdoors, music, crafts, adventure sports, and travel enthusiasts that want to share our experiences, connections, and expertise with the world.';
+
 function buildOrganizationSchema() {
   return {
     '@type': 'Organization',
-    name: 'Frescopa',
+    name: siteName(),
     url: window.location.origin,
     logo: `${window.location.origin}/icons/logo.svg`,
-    description: 'Frescopa brings products, services, experiences and membership together for customers in markets worldwide.',
+    description: siteDescription(),
     sameAs: [],
   };
 }
@@ -85,7 +90,7 @@ function buildArticleSchema() {
 
   schema.publisher = {
     '@type': 'Organization',
-    name: 'Frescopa',
+    name: siteName(),
     logo: {
       '@type': 'ImageObject',
       url: `${window.location.origin}/icons/logo.svg`,
@@ -138,7 +143,7 @@ function buildEventSchema() {
 
   schema.organizer = {
     '@type': 'Organization',
-    name: 'Frescopa',
+    name: siteName(),
     url: window.location.origin,
   };
 
